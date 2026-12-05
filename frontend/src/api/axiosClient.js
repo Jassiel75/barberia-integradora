@@ -45,3 +45,4 @@ export function extractApiError(error, fallback = 'Ocurrio un error al procesar 
 }
 
 export default axiosClient;
+

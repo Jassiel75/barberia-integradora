@@ -107,3 +107,4 @@ export default function AppNavbar() {
     </nav>
   );
 }
+
