@@ -1,0 +1,42 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: barberia-${ENV_NAME:-dev}-backend
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      SERVER_PORT: 8080
+      ENV_DB_HOST: ${ENV_DB_HOST}
+      ENV_DB_PORT: ${ENV_DB_PORT:-3306}
+      ENV_DB_NAME: ${ENV_DB_NAME}
+      ENV_DB_USER: ${ENV_DB_USER}
+      ENV_DB_PASS: ${ENV_DB_PASS}
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://jassiel.duckdns.org}
+    networks:
+      - shared-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL}
+        VITE_BASE_PATH: ${VITE_BASE_PATH:-/}
+    container_name: barberia-${ENV_NAME:-dev}-frontend
+    restart: unless-stopped
+    expose:
+      - "80"
+    depends_on:
+      - backend
+    networks:
+      - shared-net
+
+networks:
+  shared-net:
+    name: ${DOCKER_NETWORK:-proxy-net}
+    external: true
