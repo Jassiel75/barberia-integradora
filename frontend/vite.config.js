@@ -7,6 +7,12 @@ const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 
 export default defineConfig({
   base: normalizedBase,
+  // En desarrollo, /api se reenvía al backend local (en servidor lo hace el Nginx del host)
+  server: {
+    proxy: {
+      '/api': { target: process.env.VITE_DEV_API_TARGET || 'http://localhost:8080', changeOrigin: true },
+    },
+  },
   plugins: [
     react(),
     VitePWA({

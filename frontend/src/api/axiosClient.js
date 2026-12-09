@@ -1,6 +1,7 @@
 import axios from 'axios';
 
-const rawBaseUrl = import.meta.env.VITE_API_URL || 'http://localhost:8080';
+// Vacío = mismo origen (Nginx enruta /api/ al backend). En dev, Vite hace proxy de /api a :8080.
+const rawBaseUrl = import.meta.env.VITE_API_URL ?? '';
 const API_BASE_URL = rawBaseUrl.replace(/\/+$/, '');
 
 const axiosClient = axios.create({

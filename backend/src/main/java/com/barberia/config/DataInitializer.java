@@ -9,6 +9,7 @@ import com.barberia.repository.ServiceItemRepository;
 import com.barberia.repository.UserRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
@@ -25,17 +26,26 @@ public class DataInitializer implements CommandLineRunner {
     private final BranchRepository branchRepository;
     private final ServiceItemRepository serviceItemRepository;
     private final PasswordEncoder passwordEncoder;
+    private final String adminEmail;
+    private final String adminPassword;
+    private final String demoEmployeesPassword;
 
     public DataInitializer(
             UserRepository userRepository,
             BranchRepository branchRepository,
             ServiceItemRepository serviceItemRepository,
-            PasswordEncoder passwordEncoder
+            PasswordEncoder passwordEncoder,
+            @Value("${app.seed.admin.email:}") String adminEmail,
+            @Value("${app.seed.admin.password:}") String adminPassword,
+            @Value("${app.seed.demo-employees.password:}") String demoEmployeesPassword
     ) {
         this.userRepository = userRepository;
         this.branchRepository = branchRepository;
         this.serviceItemRepository = serviceItemRepository;
         this.passwordEncoder = passwordEncoder;
+        this.adminEmail = adminEmail == null ? "" : adminEmail.trim();
+        this.adminPassword = adminPassword == null ? "" : adminPassword;
+        this.demoEmployeesPassword = demoEmployeesPassword == null ? "" : demoEmployeesPassword;
     }
 
     @Override
@@ -45,45 +55,33 @@ public class DataInitializer implements CommandLineRunner {
         seedServices();
     }
 
+    /**
+     * Las credenciales semilla llegan por variables de entorno (Jenkins Credentials):
+     * SEED_ADMIN_EMAIL / SEED_ADMIN_PASSWORD crean el SUPER_ADMIN inicial y
+     * SEED_DEMO_EMPLOYEES_PASSWORD (opcional) crea los barberos de demostración.
+     * Si una variable está vacía, ese usuario no se crea.
+     */
     private void seedUsers() {
-        if (!userRepository.existsByEmailIgnoreCase("admin@barberia.com")) {
-            User admin = new User(
-                    "Administrador General",
-                    "admin@barberia.com",
-                    passwordEncoder.encode("Admin123*"),
-                    "7771000001",
-                    Role.SUPER_ADMIN,
-                    true
-            );
-            userRepository.save(admin);
-            log.info("Usuario semilla SUPER_ADMIN creado: admin@barberia.com");
+        if (adminEmail.isEmpty() || adminPassword.isEmpty()) {
+            log.warn("SEED_ADMIN_EMAIL/SEED_ADMIN_PASSWORD no definidos: no se crea el SUPER_ADMIN semilla.");
+        } else {
+            seedUser("Administrador General", adminEmail, adminPassword, "7771000001", Role.SUPER_ADMIN);
         }
 
-        if (!userRepository.existsByEmailIgnoreCase("empleado@barberia.com")) {
-            User employee = new User(
-                    "Barbero Principal",
-                    "empleado@barberia.com",
-                    passwordEncoder.encode("Empleado123*"),
-                    "7771000002",
-                    Role.EMPLEADO,
-                    true
-            );
-            userRepository.save(employee);
-            log.info("Usuario semilla EMPLEADO creado: empleado@barberia.com");
+        if (demoEmployeesPassword.isEmpty()) {
+            log.info("SEED_DEMO_EMPLOYEES_PASSWORD vacío: se omiten los barberos de demostración.");
+            return;
         }
+        seedUser("Barbero Principal", "empleado@barberia.com", demoEmployeesPassword, "7771000002", Role.EMPLEADO);
+        seedUser("Carlos Mendez", "carlos@barberia.com", demoEmployeesPassword, "7771000003", Role.EMPLEADO);
+    }
 
-        if (!userRepository.existsByEmailIgnoreCase("carlos@barberia.com")) {
-            User secondBarber = new User(
-                    "Carlos Mendez",
-                    "carlos@barberia.com",
-                    passwordEncoder.encode("Barbero123*"),
-                    "7771000003",
-                    Role.EMPLEADO,
-                    true
-            );
-            userRepository.save(secondBarber);
-            log.info("Barbero semilla EMPLEADO creado: carlos@barberia.com");
+    private void seedUser(String fullName, String email, String rawPassword, String phone, Role role) {
+        if (userRepository.existsByEmailIgnoreCase(email)) {
+            return;
         }
+        userRepository.save(new User(fullName, email, passwordEncoder.encode(rawPassword), phone, role, true));
+        log.info("Usuario semilla {} creado: {}", role, email);
     }
 
     private void seedBranches() {

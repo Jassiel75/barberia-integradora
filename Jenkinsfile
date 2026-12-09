@@ -1,92 +1,88 @@
+// =============================================================================
+// Barbería Pro — Pipeline Multibranch (frontend + backend)
+//
+//  develop / PR-*  -> pruebas + build de imágenes (no despliega)
+//  test            -> pruebas + build + despliegue blue/green en TEST  (https://test-barberia.<dominio>)
+//  prod            -> pruebas + build + despliegue blue/green en PROD  (https://barberia.<dominio>)
+//
+// Credenciales (Manage Jenkins -> Credentials, tipo "Secret file"):
+//  - barberia-test-env   .env real del ambiente test (ver .env.example)
+//  - barberia-prod-env   .env real del ambiente prod
+// =============================================================================
 pipeline {
     agent any
 
     options {
-        disableConcurrentBuilds()
         timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '15'))
+        timeout(time: 40, unit: 'MINUTES')
     }
 
     environment {
-        DOMAIN_URL = 'https://jassiel.duckdns.org'
+        APP         = 'barberia'
+        MAVEN_IMAGE = 'maven:3.9.9-eclipse-temurin-21-alpine'
     }
 
     stages {
-        stage('Detectar Entorno') {
+        stage('Detectar ambiente') {
             steps {
                 script {
-                    def rawBranch = (env.BRANCH_NAME ?: env.GIT_BRANCH ?: '').replaceAll('^origin/', '')
-                    echo "Rama detectada: ${rawBranch}"
-
-                    if (rawBranch == 'prod') {
-                        env.DEPLOY_ENV = 'prod'
-                        env.ENV_DB_NAME = 'barberia_prod_db'
-                        env.VITE_BASE_PATH = '/barberia/'
-                        env.VITE_API_URL = "${env.DOMAIN_URL}/barberia-api"
-                    } else if (rawBranch == 'test') {
-                        env.DEPLOY_ENV = 'test'
-                        env.ENV_DB_NAME = 'barberia_test_db'
-                        env.VITE_BASE_PATH = '/barberia-test/'
-                        env.VITE_API_URL = "${env.DOMAIN_URL}/barberia-test-api"
-                    } else {
-                        error "Despliegue bloqueado: solo se permite desplegar desde las ramas 'test' o 'prod' (rama actual: '${rawBranch}')."
-                    }
-
-                    echo "Desplegando entorno=${env.DEPLOY_ENV} | DB=${env.ENV_DB_NAME} | Front=${env.VITE_BASE_PATH} | API=${env.VITE_API_URL}"
+                    env.DEPLOY_ENV = (env.CHANGE_ID == null && env.BRANCH_NAME in ['test', 'prod']) ? env.BRANCH_NAME : ''
+                    env.IMAGE_TAG  = "${env.BRANCH_NAME}-${env.GIT_COMMIT.take(8)}-b${env.BUILD_NUMBER}".toLowerCase().replaceAll('[^a-z0-9_.-]', '-')
+                    def base = [prod: 3201, test: 3211][env.DEPLOY_ENV] ?: 0
+                    env.FRONT_BASE = "${base}"
+                    env.API_BASE   = "${base + 1}"
+                    echo "Rama=${env.BRANCH_NAME} | Destino PR=${env.CHANGE_TARGET ?: '-'} | Despliegue=${env.DEPLOY_ENV ?: 'ninguno'} | Tag=${env.IMAGE_TAG}"
                 }
             }
         }
 
-        stage('Pruebas Unitarias Backend') {
+        stage('Pruebas unitarias backend') {
             steps {
                 sh '''
                     docker run --rm \
-                        -v "$WORKSPACE/backend:/app" \
-                        -w /app \
-                        maven:3.9.9-eclipse-temurin-21-alpine \
-                        mvn -B test -Dtest=JwtServiceTest,AppointmentServiceTest
+                      -v "$WORKSPACE/backend:/app" -v barberia-m2:/root/.m2 -w /app \
+                      "$MAVEN_IMAGE" sh -c "mvn -B -ntp test -Dtest=JwtServiceTest,AppointmentServiceTest -Dsurefire.failIfNoSpecifiedTests=false; rc=\\$?; chown -R $(id -u):$(id -g) /app/target 2>/dev/null; exit \\$rc"
                 '''
             }
         }
 
-        stage('Generar .env y Desplegar con Docker Compose') {
+        stage('Construir imágenes') {
             steps {
-                withCredentials([
-                    string(credentialsId: 'BARBERIA_DB_HOST', variable: 'ENV_DB_HOST'),
-                    string(credentialsId: 'BARBERIA_DB_PORT', variable: 'ENV_DB_PORT'),
-                    usernamePassword(
-                        credentialsId: 'BARBERIA_DB_CREDENTIALS',
-                        usernameVariable: 'ENV_DB_USER',
-                        passwordVariable: 'ENV_DB_PASS'
-                    ),
-                    string(credentialsId: 'BARBERIA_JWT_SECRET', variable: 'JWT_SECRET'),
-                    string(credentialsId: 'BARBERIA_DOCKER_NETWORK', variable: 'DOCKER_NETWORK')
-                ]) {
-                    sh '''
-                        cat <<EOF > .env
-ENV_NAME=${DEPLOY_ENV}
-DOCKER_NETWORK=${DOCKER_NETWORK}
-ENV_DB_HOST=${ENV_DB_HOST}
-ENV_DB_PORT=${ENV_DB_PORT}
-ENV_DB_NAME=${ENV_DB_NAME}
-ENV_DB_USER=${ENV_DB_USER}
-ENV_DB_PASS=${ENV_DB_PASS}
-JWT_SECRET=${JWT_SECRET}
-JWT_EXPIRATION_MS=86400000
-CORS_ALLOWED_ORIGINS=${DOMAIN_URL}
-VITE_BASE_PATH=${VITE_BASE_PATH}
-VITE_API_URL=${VITE_API_URL}
-EOF
+                // El build no necesita secretos: se valida y construye con la plantilla .env.example
+                sh '''
+                    set -eu
+                    export FRONT_PORT=1 API_PORT=2
+                    docker compose -p "$APP-build" --env-file .env.example config --quiet
+                    docker compose -p "$APP-build" --env-file .env.example build --pull
+                '''
+            }
+        }
 
-                        docker compose -p "barberia-${DEPLOY_ENV}" up -d --build --remove-orphans
+        stage('Desplegar (blue/green)') {
+            when { expression { env.DEPLOY_ENV } }
+            steps {
+                withCredentials([file(credentialsId: "barberia-${env.DEPLOY_ENV}-env", variable: 'ENV_FILE')]) {
+                    sh '''
+                        set -eu
+                        grep -qx "APP_ENV=$DEPLOY_ENV" "$ENV_FILE" || { echo "ERROR: la credencial no corresponde a APP_ENV=$DEPLOY_ENV"; exit 1; }
+                        bash deploy/bluegreen.sh "$APP" "$DEPLOY_ENV" "$ENV_FILE" \
+                          "${APP}_${DEPLOY_ENV}_front=FRONT_PORT:$FRONT_BASE" \
+                          "${APP}_${DEPLOY_ENV}_api=API_PORT:$API_BASE"
                     '''
                 }
             }
         }
 
-        stage('Verificar Contenedores') {
+        stage('Smoke test') {
+            when { expression { env.DEPLOY_ENV } }
             steps {
                 sh '''
-                    docker compose -p "barberia-${DEPLOY_ENV}" ps
+                    set -eu
+                    up() { grep -o '127.0.0.1:[0-9]*' "/etc/nginx/upstreams/${APP}_${DEPLOY_ENV}_$1.conf" | cut -d: -f2; }
+                    curl -fsS --max-time 5 "http://127.0.0.1:$(up api)/api/health" >/dev/null && echo "OK backend ($DEPLOY_ENV)"
+                    curl -fsS --max-time 5 "http://127.0.0.1:$(up front)/healthz"   >/dev/null && echo "OK frontend ($DEPLOY_ENV)"
                 '''
             }
         }
@@ -94,14 +90,14 @@ EOF
 
     post {
         always {
-            sh 'rm -f .env'
-            sh 'docker image prune -f || true'
+            sh '''
+                for repo in barberia-backend barberia-frontend; do
+                  docker image ls "$repo" --format '{{.Repository}}:{{.Tag}}' | tail -n +6 | xargs -r docker rmi >/dev/null 2>&1 || true
+                done
+                docker image prune -f >/dev/null 2>&1 || true
+            '''
         }
-        success {
-            echo "Despliegue exitoso en entorno ${env.DEPLOY_ENV}: ${env.DOMAIN_URL}${env.VITE_BASE_PATH}"
-        }
-        failure {
-            echo "El pipeline fallo en el entorno ${env.DEPLOY_ENV}. Revisa la consola de Jenkins."
-        }
+        success { echo "Pipeline OK (${env.DEPLOY_ENV ?: 'sin despliegue'})" }
+        failure { echo "Pipeline FALLÓ en ${env.BRANCH_NAME}. El tráfico sigue en el color anterior." }
     }
 }
