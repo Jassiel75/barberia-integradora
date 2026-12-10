@@ -38,7 +38,7 @@ export default function LoginPage() {
             <div className="d-inline-flex align-items-center justify-content-center rounded-circle bg-dark text-warning mb-3" style={{ width: '60px', height: '60px' }}>
               <i className="bi bi-scissors fs-2"></i>
             </div>
-            <h1 className="h4 fw-bold mb-1">Barberia Pro</h1>
+            <h1 className="h4 fw-bold mb-1">Barberia Lite</h1>
             <p className="text-muted small mb-0">Sistema de Gestion de Citas y Servicios</p>
           </div>
 
