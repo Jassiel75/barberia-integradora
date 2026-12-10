@@ -8,6 +8,8 @@
 // Credenciales (Manage Jenkins -> Credentials, tipo "Secret file"):
 //  - barberia-test-env   .env real del ambiente test (ver .env.example)
 //  - barberia-prod-env   .env real del ambiente prod
+//
+// Disparo automático: webhook de GitHub (push) -> Jenkins /git/notifyCommit
 // =============================================================================
 pipeline {
     agent any
